@@ -657,27 +657,36 @@ Return ONLY the questions as a bullet list starting with "- ".
             m["content"] for m in messages if m.get("role") == "system"
         ).strip()
 
-        # (b) The latest user message (unchanged logic, but fall back gracefully)
-        user_input = next(
-            (
-                m["content"]
-                if isinstance(m["content"], str)
-                else "".join(
+        def _flatten_content(content: Any) -> str:
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                return "".join(
                     p.get("text", "") if isinstance(p, dict) else str(p)
-                    for p in m["content"]
+                    for p in content
                 )
-                for m in reversed(messages)
-                if m.get("role") == "user"
-            ),
-            None,
-        )
+            return str(content) if content is not None else ""
+
+        # Collect all user messages in order
+        user_messages = [
+            (idx, _flatten_content(m.get("content")))
+            for idx, m in enumerate(messages)
+            if m.get("role") == "user"
+        ]
+
+        # Use the latest user message as the working input, but keep the first
+        # user message as the original question so we can recombine later.
+        user_input = user_messages[-1][1] if user_messages else None
         if not user_input:
             yield "Error: No user input found"
             return
+        original_user_input = user_messages[0][1] if user_messages else user_input
         
         # Try to detect if we already asked clarifications in a previous turn and the user just replied.
         # This avoids re-asking the same questions when the UI doesn't populate clarification_answers.
         asked_for_clarification = False
+        clarification_prompt_index = None
+        clarification_prompt_text = None
         last_user_index = None
         for idx, m in enumerate(messages):
             if m.get("role") == "user":
@@ -699,6 +708,8 @@ Return ONLY the questions as a bullet list starting with "- ".
                     or "clarifications" in content_lower
                 ):
                     asked_for_clarification = True
+                    clarification_prompt_index = messages.index(m)
+                    clarification_prompt_text = content
                     break
             
         # Test mode - just echo back to verify pipe is working
@@ -825,11 +836,31 @@ Return ONLY the questions as a bullet list starting with "- ".
                 answers_lines.append(str(clarification_answers))
             
             clar_block = "\n".join(answers_lines)
-            user_input = (
-                f"{user_input}\n\n"
-                "User clarifications:\n"
-                f"{clar_block}"
-            )
+
+            # Extract clarification questions from the prior assistant prompt if available
+            clar_questions = []
+            if clarification_prompt_text:
+                for ln in clarification_prompt_text.splitlines():
+                    stripped = ln.strip()
+                    if stripped[:1].isdigit() or stripped.startswith("-"):
+                        clar_questions.append(stripped.lstrip("-").strip())
+
+            questions_section = ""
+            if clar_questions:
+                questions_section = "Clarification questions:\n" + "\n".join(
+                    f"{idx+1}. {q}" for idx, q in enumerate(clar_questions)
+                )
+
+            base_input = original_user_input or user_input
+            prompt_parts = [
+                "Original question:",
+                base_input,
+            ]
+            if questions_section:
+                prompt_parts.append(questions_section)
+            prompt_parts.append("Clarification answers:")
+            prompt_parts.append(clar_block)
+            user_input = "\n".join(prompt_parts)
             yield {
                 "choices": [{
                     "delta": {
@@ -905,10 +936,18 @@ Return ONLY the questions as a bullet list starting with "- ".
                     }]
                 }
                 
+                preview_lines = []
+                preview_lines.append(
+                    f"📝 Input preview: {enriched_input[:100]}{'...' if len(enriched_input) > 100 else ''}"
+                )
+                if clarification_enabled and clarification_answers:
+                    preview_lines.append("↪ Includes: original question + clarifications")
+                preview = "\n".join(preview_lines) + "\n"
+
                 yield {
                     "choices": [{
                         "delta": {
-                            "content": f"📝 Input: {enriched_input[:100]}{'...' if len(enriched_input) > 100 else ''}\n"
+                            "content": preview
                         }
                     }]
                 }
