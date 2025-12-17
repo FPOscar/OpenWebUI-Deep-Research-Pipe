@@ -662,7 +662,10 @@ Return ONLY the questions as a bullet list starting with "- ".
             (
                 m["content"]
                 if isinstance(m["content"], str)
-                else "".join(p.get("text", "") for p in m["content"])
+                else "".join(
+                    p.get("text", "") if isinstance(p, dict) else str(p)
+                    for p in m["content"]
+                )
                 for m in reversed(messages)
                 if m.get("role") == "user"
             ),
@@ -685,7 +688,10 @@ Return ONLY the questions as a bullet list starting with "- ".
                     continue
                 content = m.get("content", "")
                 if isinstance(content, list):
-                    content = "".join(p.get("text", "") for p in content)
+                    content = "".join(
+                        p.get("text", "") if isinstance(p, dict) else str(p)
+                        for p in content
+                    )
                 content_lower = content.lower()
                 if (
                     "please answer the following" in content_lower
